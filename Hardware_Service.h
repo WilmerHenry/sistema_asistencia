@@ -226,12 +226,12 @@ private:
 
 // ----------------------------------------------------------------
 // cargarHuellasEnSensor — implementado aquí para evitar include circular.
-// Descarga credenciales Biometrico, para cada una busca el NFC
-// del mismo fk_trabajador y vincula slot → id_credencial_nfc.
+// Descarga credenciales Biometrico y vincula slot → {id_credencial, fk_trabajador}.
+// Ya no necesita consultar NFC por cada trabajador.
 // ----------------------------------------------------------------
 #include "Supabase_Service.h"
 
-inline void SupabaseService::cargarHuellasEnSensor(HardwareService& hw, std::map<int, String>& vinculos) {
+inline void SupabaseService::cargarHuellasEnSensor(HardwareService& hw, std::map<int, VinculoInfo>& vinculos) {
     String url = String(SB_URL) + "/rest/v1/credenciales_acceso"
                + "?activo=eq.true"
                + "&tecnolog%C3%ADa=eq.Biometrico"
@@ -255,18 +255,12 @@ inline void SupabaseService::cargarHuellasEnSensor(HardwareService& hw, std::map
     Serial.println("[DB] Huellas Biometrico: " + String(total));
 
     for (int i = 0; i < total; i++) {
+        String id_cred_bio = doc[i]["id_credencial"].as<String>();
         String fk_trab     = doc[i]["fk_trabajador"].as<String>();
         String templateHex = doc[i]["valor"].as<String>();
 
         if (templateHex == "" || templateHex == "null") {
             Serial.println("[DB] Sin template: " + fk_trab.substring(0,8));
-            continue;
-        }
-
-        // Buscar id_credencial del NFC de este trabajador
-        String id_cred_nfc = obtenerCredNFCPorTrabajador(fk_trab);
-        if (id_cred_nfc == "") {
-            Serial.println("[DB] Sin NFC para trabajador: " + fk_trab.substring(0,8));
             continue;
         }
 
@@ -281,9 +275,12 @@ inline void SupabaseService::cargarHuellasEnSensor(HardwareService& hw, std::map
         }
 
         if (hw.cargarTemplateHex(templateHex, slot)) {
-            vinculos[slot] = id_cred_nfc;
+            VinculoInfo vi;
+            vi.id_credencial = id_cred_bio;
+            vi.fk_trabajador = fk_trab;
+            vinculos[slot] = vi;
             cargados++;
-            Serial.println("[DB] Slot " + String(slot) + " → NFC " + id_cred_nfc.substring(0,8) + "...");
+            Serial.println("[DB] Slot " + String(slot) + " -> Bio " + id_cred_bio.substring(0,8) + "...");
         } else {
             Serial.println("[DB] Fallo slot " + String(slot));
         }

@@ -8,15 +8,15 @@
 HardwareService hw;
 SupabaseService db;
 
-// Cache: slot AS608 → id_credencial del NFC del trabajador
-std::map<int, String> vinculos;
+// Cache: slot AS608 → {id_credencial biométrico, fk_trabajador}
+std::map<int, VinculoInfo> vinculos;
 
 // Cooldown para evitar doble marcaje sin retirar el dedo
 unsigned long ultimoMarcajeMs = 0;
 
 // Prototipos funciones principales
-void registrarNuevaDedo(String fk_trabajador, String id_credencial_nfc);
-void marcarAsistencia(String id_credencial_nfc);
+void registrarNuevaDedo(String fk_trabajador);
+void marcarAsistencia(String id_credencial, String fk_trabajador);
 int  buscarSlotDisponible();
 bool esperarNTPValido();
 
@@ -153,11 +153,10 @@ void loop() {
             return;
         }
 
-        int    sep         = datos.indexOf('|');
-        String id_cred_nfc = datos.substring(0, sep);
-        String fk_trab     = datos.substring(sep + 1);
+        int    sep     = datos.indexOf('|');
+        String fk_trab = datos.substring(sep + 1);
 
-        registrarNuevaDedo(fk_trab, id_cred_nfc);
+        registrarNuevaDedo(fk_trab);
 
         ui_pantallaBienvenida();
         delay(500);
@@ -180,25 +179,35 @@ void loop() {
 
                 Serial.println("[HUELLA] Slot:" + String(slot) + " C:" + String(confianza));
 
-                // Obtener id_credencial del NFC vinculado
-                String id_cred_nfc = "";
+                // Obtener credencial biométrica vinculada
+                String id_cred_bio = "";
+                String fk_trab     = "";
                 if (vinculos.count(slot)) {
-                    id_cred_nfc = vinculos[slot];
+                    id_cred_bio = vinculos[slot].id_credencial;
+                    fk_trab     = vinculos[slot].fk_trabajador;
                 } else {
                     ui_pantallaInfo("IDENTIFICANDO...",
                                    "Consultando base", "de datos...", "");
                     hw.finger.loadModel(slot);
                     String templateHex = hw.obtenerTemplateHex();
                     if (templateHex.length() > 0) {
-                        id_cred_nfc = db.obtenerCredNFCPorHuella(templateHex);
-                        if (id_cred_nfc != "") vinculos[slot] = id_cred_nfc;
+                        String datos = db.obtenerCredBioPorHuella(templateHex);
+                        if (datos != "") {
+                            int sep = datos.indexOf('|');
+                            id_cred_bio = datos.substring(0, sep);
+                            fk_trab     = datos.substring(sep + 1);
+                            VinculoInfo vi;
+                            vi.id_credencial = id_cred_bio;
+                            vi.fk_trabajador = fk_trab;
+                            vinculos[slot] = vi;
+                        }
                     }
                 }
 
-                if (id_cred_nfc != "") {
-                    marcarAsistencia(id_cred_nfc);
+                if (id_cred_bio != "") {
+                    marcarAsistencia(id_cred_bio, fk_trab);
                 } else {
-                    ui_pantallaError("Huella sin NFC", "Pase su tarjeta NFC");
+                    ui_pantallaError("Huella sin", "credencial asociada");
                     delay(2500);
                 }
 
@@ -222,7 +231,7 @@ void loop() {
 // ================================================================
 //  REGISTRO DE NUEVA HUELLA
 // ================================================================
-void registrarNuevaDedo(String fk_trabajador, String id_credencial_nfc) {
+void registrarNuevaDedo(String fk_trabajador) {
 
     // ── Captura 1 ─────────────────────────────────────────────
     ui_pantallaRegistro("PASO 1 de 2");
@@ -301,10 +310,13 @@ void registrarNuevaDedo(String fk_trabajador, String id_credencial_nfc) {
     ui_pantallaInfo("GUARDANDO...",
                     "Conectando con", "servidor...", "");
 
-    bool ok = db.crearCredencialBiometrico(fk_trabajador, templateHex);
+    String id_cred_bio = db.crearCredencialBiometrico(fk_trabajador, templateHex);
 
-    if (ok) {
-        vinculos[slot] = id_credencial_nfc;
+    if (id_cred_bio != "") {
+        VinculoInfo vi;
+        vi.id_credencial = id_cred_bio;
+        vi.fk_trabajador = fk_trabajador;
+        vinculos[slot] = vi;
 
         // Pantalla de éxito de registro
         hw.limpiar();
@@ -335,7 +347,7 @@ void registrarNuevaDedo(String fk_trabajador, String id_credencial_nfc) {
 // ================================================================
 //  MARCAR ASISTENCIA
 // ================================================================
-void marcarAsistencia(String id_credencial_nfc) {
+void marcarAsistencia(String id_credencial, String fk_trabajador) {
     struct tm ti;
     if (!getLocalTime(&ti) || ti.tm_year + 1900 < 2024) {
         ui_pantallaError("Sin hora NTP", "Reconectando...");
@@ -349,7 +361,7 @@ void marcarAsistencia(String id_credencial_nfc) {
     ui_pantallaInfo("VERIFICANDO...",
                     "Registrando", "asistencia...", "");
 
-    int resultado = db.enviarMarcaje(id_credencial_nfc, String(fechaHora));
+    int resultado = db.enviarMarcaje(id_credencial, fk_trabajador, String(fechaHora));
 
     if (resultado == 1) {
         // Obtener hora formateada

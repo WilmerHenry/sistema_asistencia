@@ -83,20 +83,18 @@ public:
     }
 
     // ----------------------------------------------------------------
-    // Dado un templateHex, busca la credencial Biometrico en Supabase,
-    // obtiene fk_trabajador, y desde ahí busca el id_credencial del NFC.
-    // Retorna id_credencial del NFC o "".
+    // Dado un templateHex, busca la credencial Biometrico en Supabase.
+    // Retorna "id_credencial|fk_trabajador" o "".
     // ----------------------------------------------------------------
-    String obtenerCredNFCPorHuella(String templateHex) {
-        // Paso 1: buscar credencial Biometrico por valor=templateHex
+    String obtenerCredBioPorHuella(String templateHex) {
         String url = String(SB_URL) + "/rest/v1/credenciales_acceso"
                    + "?valor=eq."    + templateHex
                    + "&activo=eq.true"
-                   + "&select=fk_trabajador,tecnolog%C3%ADa";
+                   + "&select=id_credencial,fk_trabajador,tecnolog%C3%ADa";
         String resp = _get(url);
         if (resp == "" || resp == "[]") return "";
 
-        StaticJsonDocument<256> doc;
+        StaticJsonDocument<512> doc;
         if (deserializeJson(doc, resp) != DeserializationError::Ok) return "";
         if (doc.size() == 0) return "";
 
@@ -104,44 +102,21 @@ public:
         tec.toUpperCase();
         if (tec != "BIOMETRICO") return "";
 
-        String fk_trab = doc[0]["fk_trabajador"].as<String>();
-
-        // Paso 2: buscar credencial NFC de ese trabajador
-        return obtenerCredNFCPorTrabajador(fk_trab);
-    }
-
-    // ----------------------------------------------------------------
-    // Busca el id_credencial del NFC activo de un trabajador.
-    // ----------------------------------------------------------------
-    String obtenerCredNFCPorTrabajador(String fk_trabajador) {
-        String url = String(SB_URL) + "/rest/v1/credenciales_acceso"
-                   + "?fk_trabajador=eq." + fk_trabajador
-                   + "&activo=eq.true"
-                   + "&tecnolog%C3%ADa=eq.NFC"
-                   + "&select=id_credencial";
-        String resp = _get(url);
-        if (resp == "" || resp == "[]") return "";
-
-        StaticJsonDocument<256> doc;
-        if (deserializeJson(doc, resp) != DeserializationError::Ok) return "";
-        if (doc.size() == 0) return "";
-
-        return doc[0]["id_credencial"].as<String>();
+        return doc[0]["id_credencial"].as<String>() + "|" +
+               doc[0]["fk_trabajador"].as<String>();
     }
 
     // ----------------------------------------------------------------
     // Crea nueva credencial Biometrico.
-    // tecnología = Biometrico
-    // valor      = templateHex del AS608
-    // Sin modificar estructura de tabla.
+    // Retorna id_credencial creado o "" si falla.
     // ----------------------------------------------------------------
-    bool crearCredencialBiometrico(String fk_trabajador, String templateHex) {
+    String crearCredencialBiometrico(String fk_trabajador, String templateHex) {
         HTTPClient http;
-        http.begin(String(SB_URL) + "/rest/v1/credenciales_acceso");
+        http.begin(String(SB_URL) + "/rest/v1/credenciales_acceso?select=id_credencial");
         http.addHeader("apikey",        SB_KEY);
         http.addHeader("Authorization", "Bearer " + String(SB_KEY));
         http.addHeader("Content-Type",  "application/json");
-        http.addHeader("Prefer",        "return=minimal");
+        http.addHeader("Prefer",        "return=representation");
         http.setTimeout(10000);
 
         // JSON manual para manejar tilde UTF-8 correctamente
@@ -159,24 +134,36 @@ public:
         Serial.println("[DB] crearBiometrico: " + String(code));
         if (code != 200 && code != 201) {
             Serial.println("[DB] ERR: " + resp.substring(0, 100));
-            return false;
+            return "";
         }
-        return true;
+
+        StaticJsonDocument<256> doc;
+        if (deserializeJson(doc, resp) != DeserializationError::Ok) return "";
+
+        // Supabase retorna array con return=representation
+        if (doc.is<JsonArray>() && doc.size() > 0) {
+            return doc[0]["id_credencial"].as<String>();
+        }
+        if (doc.containsKey("id_credencial")) {
+            return doc["id_credencial"].as<String>();
+        }
+        return "";
     }
 
     // ----------------------------------------------------------------
     // Descarga huellas Biometrico de Supabase y las carga en el sensor.
-    // Cache: slot → id_credencial del NFC del mismo trabajador.
+    // Cache: slot → {id_credencial biométrico, fk_trabajador}.
     // ----------------------------------------------------------------
-    void cargarHuellasEnSensor(HardwareService& hw, std::map<int, String>& vinculos);
+    void cargarHuellasEnSensor(HardwareService& hw, std::map<int, VinculoInfo>& vinculos);
 
     // ----------------------------------------------------------------
     // Registra asistencia.
-    // fk_credencial = id_credencial del NFC (no de la huella).
-    // El trigger asistencia_set_orden asigna orden automáticamente.
+    // fk_credencial = id_credencial biométrico de la huella.
+    // fk_trabajador = trabajador dueño de la credencial.
+    // El trigger asistencia_set_orden asigna orden por sede+trabajador+día.
     // Retorna: 1=OK, 0=error, -1=duplicado
     // ----------------------------------------------------------------
-    int enviarMarcaje(String id_credencial_nfc, String fechaHora) {
+    int enviarMarcaje(String id_credencial, String fk_trabajador, String fechaHora) {
         HTTPClient http;
         http.begin(String(SB_URL) + "/rest/v1/asistencia");
         http.addHeader("apikey",        SB_KEY);
@@ -188,7 +175,8 @@ public:
         StaticJsonDocument<512> doc;
         doc["fk_sede"]           = fk_sede_equipo;
         doc["fk_equipo_control"] = id_equipo_control;
-        doc["fk_credencial"]     = id_credencial_nfc;
+        doc["fk_credencial"]     = id_credencial;
+        doc["fk_trabajador"]     = fk_trabajador;
         doc["fecha_hora"]        = fechaHora;
         doc["metodo"]            = "Biometrico";
 

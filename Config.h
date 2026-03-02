@@ -34,4 +34,10 @@ extern const char* SB_KEY;
 // --- COOLDOWN ENTRE MARCAJES ---
 #define COOLDOWN_MS           300000UL  // 5 minutos
 
+// --- VINCULO HUELLA → CREDENCIAL ---
+struct VinculoInfo {
+    String id_credencial;   // id_credencial biométrico
+    String fk_trabajador;
+};
+
 #endif
